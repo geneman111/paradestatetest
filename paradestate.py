@@ -1,0 +1,176 @@
+from telegram import Update
+from telegram.ext import ApplicationBuilder, CommandHandler, MessageHandler, filters, ContextTypes
+import re
+from datetime import datetime
+
+
+TOKEN = "8486319366:AAHCzqbC9W-iQPi6iByMRc9ysS0rQb7m6Gg"
+
+# Memory for all parade data
+parade_data = {
+    "date": None,
+    "HQ": None,
+    "Alpha": None,
+    "Bravo": None,
+    "Charlie": None,
+    "Support": None,
+    "MSC": None
+}
+
+company_strengths = {
+    "HQ": 17,
+    "Alpha": 7,
+    "Bravo": 7,
+    "Charlie": 6,
+    "Support": 10,
+    "MSC": 5
+}
+
+
+# --- 1️⃣ Parse individual parade states ---
+
+def parse_parade_state(text):
+    # Split text into lines and strip whitespace
+    lines = [l.strip() for l in text.splitlines() if l.strip()]
+
+    # --- Remove lines containing 'Kranji Camp' ---
+    lines = [l for l in lines if "kranji camp" not in l.lower()]
+
+    # --- Remove lines that look like a date (DD MMM YY) ---
+    date_pattern = re.compile(r'\d{1,2}\s+[A-Za-z]{3}\s+\d{2,4}')
+    lines = [l for l in lines if not date_pattern.search(l)]
+
+
+    parsed = {"date": None, "personnel": [], "attached": []}
+
+    # --- Detect date from remaining lines (optional) ---
+    for l in lines:
+        m1 = re.search(r"(\d{1,2}\s*[A-Z]{3}\s*\d{2,4})", l, re.IGNORECASE)
+        if m1:
+            parsed["date"] = m1.group(1).upper()
+            break
+
+        m2 = re.match(r'^(\d{2})(\d{2})(\d{2})$', l)
+        if m2:
+            day, month, year = m2.groups()
+            try:
+                dt = datetime.strptime(f"{day}{month}{year}", "%d%m%y")
+                parsed["date"] = dt.strftime("%d %b %y").upper()
+                break
+            except ValueError:
+                continue
+
+    # --- Split attached personnel ---
+    attached_idx = next((i for i, l in enumerate(lines) if "attached" in l.lower()), None)
+    main_lines = lines[1:attached_idx] if attached_idx else lines[1:]
+    attached_lines = lines[attached_idx + 1:] if attached_idx else []
+
+    # --- Parse lines ---
+    def parse_lines(line_list):
+        res = []
+        for l in line_list:
+            # Remove line numbers
+            l = re.sub(r'^\d+\.\s*', '', l)
+
+            # Detect status symbol
+            if '✅' in l:
+                status = 'Present'
+            elif '❌' in l:
+                status = 'Absent'
+            else:
+                status = 'Unknown'
+
+            # Keep the line exactly as typed for display
+            res.append({'text': l, 'status': status})
+
+        return res
+
+    parsed["personnel"] = parse_lines(main_lines)
+    parsed["attached"] = parse_lines(attached_lines)
+
+    return parsed
+
+def filter_parade_state_line(lines, company):
+    """
+    Only keeps the line that starts with '[COY] Parade State'
+    """
+    for line in lines:
+        line_clean = line.strip()
+        if line_clean.lower().startswith(f"{company.lower()} parade state"):
+            return line_clean
+    return None
+
+
+# --- 2️⃣ Detect which company sent it ---
+def detect_company(text):
+    text_low = text.lower()
+    if text_low.startswith("hq parade"):
+        return "HQ"
+    elif "alpha" in text_low or text_low.startswith("a coy"):
+        return "Alpha"
+    elif "bravo" in text_low or text_low.startswith("b coy"):
+        return "Bravo"
+    elif "charlie" in text_low or text_low.startswith("c coy"):
+        return "Charlie"
+    elif "support" in text_low or "sp coy" in text_low:
+        return "Support"
+    elif "msc" in text_low:
+        return "MSC"
+    return None
+
+# --- 3️⃣ Format the entire MBTC 2 message ---
+def format_full_parade():
+    date = datetime.now().strftime("%d %B %Y")
+    msg = f"MBTC 2 Strength CAA {date}\n\n"
+    msg += "Total Strength - 52 (46 Regulars / 6 NSFs)\n\n"
+    msg += "Regulars/NSFs\nHQ - 11/6\nA Coy - 7/0\nB Coy - 7/0\nC Coy - 6/0\nSupport Coy - 10/0\nMSC - 5/0\n\n"
+    msg += "Breakdown\n"
+
+    for coy in ["HQ", "Alpha", "Bravo", "Charlie", "Support", "MSC"]:
+         section = parade_data[coy]
+         if section:
+             msg += f"{coy} Parade State for {date}\n\n"
+
+             # Numbered personnel
+             for idx, p in enumerate(section["personnel"], start=1):
+                msg += f"{idx}. {p['text']}\n"
+
+
+             # Numbered attached personnel
+             if section["attached"]:
+                 msg += "\nAttached Personnel\n"
+                 for idx, a in enumerate(section["attached"], start=1):
+                    msg += f"{idx}. {a['text']}\n"
+                     
+
+         msg += "\n"
+
+    return msg
+
+
+# --- 4️⃣ Telegram Handlers ---
+async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await update.message.reply_text("Parade Bot Active ✅\nSend your coy parade states here.")
+
+async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    text = update.message.text
+    coy = detect_company(text)
+
+    if coy:
+        parsed = parse_parade_state(text)
+        parade_data[coy] = parsed
+        parade_data["date"] = parsed["date"]
+        msg = format_full_parade()
+        await update.message.reply_text(msg)
+    else:
+        await update.message.reply_text("Not recognised. Please start with ‘HQ Parade State’, ‘Alpha Parade State’, etc.")
+
+def main():
+    app = ApplicationBuilder().token(TOKEN).build()
+    app.add_handler(CommandHandler("start", start))
+    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
+    print("Bot running...")
+    app.run_polling()
+
+if __name__ == "__main__":
+    main()
